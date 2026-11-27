@@ -14,7 +14,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY main.py .
 
-ENV PORT=8000 DB_PATH=/data/panel.db XRAY_CONFIG=/data/xray.json XRAY_LISTEN_PORT=10000
-EXPOSE 8000 10000
+ENV PORT=8000 DB_PATH=/data/panel.db XRAY_CONFIG=/data/xray.json XRAY_LISTEN_PORT=2053
+EXPOSE 8000 2053
 
 CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}"]
