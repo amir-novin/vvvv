@@ -1,10 +1,15 @@
-import os, json, sqlite3, uuid, html
+import os, json, sqlite3, uuid, html, subprocess, threading
 from urllib.parse import urlencode, quote
 from fastapi import FastAPI, Request, Form, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse, PlainTextResponse
 from starlette.middleware.sessions import SessionMiddleware
 
 DB=os.getenv("DB_PATH","/data/panel.db")
+XRAY_CONFIG=os.getenv("XRAY_CONFIG","/data/xray.json")
+XRAY_BIN=os.getenv("XRAY_BIN","/usr/local/bin/xray")
+XRAY_PORT=int(os.getenv("XRAY_LISTEN_PORT","10000"))
+xray_process=None
+xray_lock=threading.Lock()
 PASSWORD=os.getenv("PANEL_PASSWORD")
 SESSION_SECRET=os.getenv("SESSION_SECRET")
 if not PASSWORD or not SESSION_SECRET:
@@ -21,6 +26,53 @@ with db() as c:
     c.execute("CREATE TABLE IF NOT EXISTS clients(id INTEGER PRIMARY KEY,inbound_id INTEGER,name TEXT,client_uuid TEXT UNIQUE)")
 
 def ok(r): return bool(r.session.get("ok"))
+
+
+def build_xray_config():
+    with db() as c:
+        inbound=c.execute("SELECT * FROM inbounds ORDER BY id LIMIT 1").fetchone()
+        clients=c.execute("SELECT name,client_uuid FROM clients WHERE inbound_id=?",(inbound["id"],)).fetchall() if inbound else []
+    if not inbound: return None
+    return {"log":{"loglevel":"warning"},"inbounds":[{"tag":"vless-in","listen":"0.0.0.0","port":XRAY_PORT,"protocol":"vless","settings":{"clients":[{"id":x["client_uuid"],"email":x["name"]} for x in clients],"decryption":"none"},"streamSettings":{"network":"tcp","security":"none"}}],"outbounds":[{"protocol":"freedom","tag":"direct"}]}
+
+def apply_xray_config():
+    global xray_process
+    with xray_lock:
+        cfg=build_xray_config()
+        if cfg is None:
+            if xray_process and xray_process.poll() is None:
+                xray_process.terminate()
+                try: xray_process.wait(timeout=5)
+                except subprocess.TimeoutExpired: xray_process.kill()
+            xray_process=None
+            return
+        os.makedirs(os.path.dirname(XRAY_CONFIG) or ".",exist_ok=True)
+        tmp=XRAY_CONFIG+".tmp"
+        with open(tmp,"w",encoding="utf-8") as f: json.dump(cfg,f)
+        check=subprocess.run([XRAY_BIN,"run","-test","-c",tmp],capture_output=True,text=True)
+        if check.returncode:
+            os.remove(tmp)
+            raise RuntimeError("Xray config invalid: "+(check.stderr or check.stdout))
+        os.replace(tmp,XRAY_CONFIG)
+        if xray_process and xray_process.poll() is None:
+            xray_process.terminate()
+            try: xray_process.wait(timeout=5)
+            except subprocess.TimeoutExpired: xray_process.kill()
+        xray_process=subprocess.Popen([XRAY_BIN,"run","-c",XRAY_CONFIG])
+
+@app.on_event("startup")
+def start_xray():
+    apply_xray_config()
+
+@app.on_event("shutdown")
+def stop_xray():
+    global xray_process
+    if xray_process and xray_process.poll() is None:
+        xray_process.terminate()
+        try: xray_process.wait(timeout=5)
+        except subprocess.TimeoutExpired: xray_process.kill()
+
+
 def page(s):
     return HTMLResponse(f"""<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VLESS Manager</title>
 <style>body{{font:15px Tahoma;max-width:950px;margin:30px auto;padding:0 15px;color:#222}}h2{{border-bottom:1px solid #ddd;padding-bottom:8px}}form{{display:flex;gap:7px;flex-wrap:wrap;margin:12px 0}}input,select,button{{padding:9px;border:1px solid #aaa;border-radius:4px;font:inherit}}button{{cursor:pointer}}table{{width:100%;border-collapse:collapse;margin:12px 0}}td,th{{border-bottom:1px solid #ddd;padding:9px;text-align:right;vertical-align:top}}.link{{word-break:break-all}}.note{{padding:10px;background:#fff6db}}</style><body>{s}</body></html>""")
