@@ -1,0 +1,91 @@
+import os, json, sqlite3, uuid
+from urllib.parse import urlencode, quote
+from fastapi import FastAPI, Request, Form, HTTPException
+from fastapi.responses import HTMLResponse, RedirectResponse, PlainTextResponse
+from starlette.middleware.sessions import SessionMiddleware
+
+DB=os.getenv("DB_PATH","/data/panel.db")
+PASSWORD=os.getenv("PANEL_PASSWORD","change-this-password")
+app=FastAPI(title="VLESS Manager")
+app.add_middleware(SessionMiddleware, secret_key=os.getenv("SESSION_SECRET","change-this-session-secret"))
+
+def db():
+    os.makedirs(os.path.dirname(DB) or ".",exist_ok=True)
+    c=sqlite3.connect(DB); c.row_factory=sqlite3.Row; return c
+
+with db() as c:
+    c.execute("CREATE TABLE IF NOT EXISTS inbounds(id INTEGER PRIMARY KEY,name TEXT,port INTEGER,network TEXT,security TEXT,server TEXT,path TEXT)")
+    c.execute("CREATE TABLE IF NOT EXISTS clients(id INTEGER PRIMARY KEY,inbound_id INTEGER,name TEXT,client_uuid TEXT UNIQUE)")
+
+def ok(r): return bool(r.session.get("ok"))
+def page(s):
+    return HTMLResponse(f"""<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VLESS Manager</title>
+<style>body{{font:15px Tahoma;max-width:950px;margin:30px auto;padding:0 15px;color:#222}}h2{{border-bottom:1px solid #ddd;padding-bottom:8px}}form{{display:flex;gap:7px;flex-wrap:wrap;margin:12px 0}}input,select,button{{padding:9px;border:1px solid #aaa;border-radius:4px;font:inherit}}button{{cursor:pointer}}table{{width:100%;border-collapse:collapse;margin:12px 0}}td,th{{border-bottom:1px solid #ddd;padding:9px;text-align:right;vertical-align:top}}.link{{word-break:break-all}}.note{{padding:10px;background:#fff6db}}</style><body>{s}</body></html>""")
+
+@app.get("/",response_class=HTMLResponse)
+def home(r:Request):
+    if not ok(r): return page('<h2>ورود</h2><form method="post" action="/login"><input type="password" name="password" placeholder="رمز پنل"><button>ورود</button></form>')
+    with db() as c:
+        ins=c.execute("SELECT * FROM inbounds ORDER BY id DESC").fetchall()
+        cls=c.execute("SELECT clients.*,inbounds.name AS iname,inbounds.server,inbounds.port,inbounds.network,inbounds.security,inbounds.path FROM clients JOIN inbounds ON clients.inbound_id=inbounds.id ORDER BY clients.id DESC").fetchall()
+    ir="".join(f"<tr><td>{i['id']}</td><td>{i['name']}</td><td>{i['port']}</td><td>{i['network']}</td><td>{i['security']}</td><td><form method='post' action='/inbounds/{i['id']}/delete'><button>حذف</button></form></td></tr>" for i in ins) or "<tr><td colspan=6>Inbound وجود ندارد.</td></tr>"
+    cr=""
+    for x in cls:
+        p={"type":x["network"],"security":x["security"],"encryption":"none"}
+        if x["path"]: p["path"]=x["path"]
+        link=f"vless://{x['client_uuid']}@{x['server']}:{x['port']}?{urlencode(p)}#{quote(x['name'])}"
+        cr+=f"<tr><td>{x['name']}</td><td>{x['iname']}</td><td class='link'>{link}</td><td><form method='post' action='/clients/{x['id']}/delete'><button>حذف</button></form></td></tr>"
+    opts="".join(f"<option value='{i['id']}'>{i['name']} :{i['port']}</option>" for i in ins)
+    return page(f"""<h1>VLESS Manager</h1><p><a href="/logout">خروج</a> | <a href="/xray-config">دانلود خروجی Xray</a></p>
+<p class="note">این برنامه پنل مدیریت و تولید کانفیگ است؛ خودش Xray را اجرا نمی‌کند. برای اتصال واقعی باید Xray روی سروری با پورت ورودی قابل‌دسترسی اجرا شود. Railway به‌تنهایی لزوماً امکان ورودی TCP دلخواه را فراهم نمی‌کند.</p>
+<h2>۱. Inbounds</h2><form method="post" action="/inbounds"><input name="name" placeholder="نام" required><input name="port" type="number" min="1" max="65535" placeholder="Port" required><select name="network"><option>tcp</option><option>ws</option></select><select name="security"><option>none</option><option>tls</option></select><input name="server" value="YOUR_SERVER_HOST" placeholder="دامنه یا IP"><input name="path" placeholder="WS path (اختیاری)"><button>ساخت Inbound</button></form>
+<table><tr><th>ID</th><th>نام</th><th>Port</th><th>Network</th><th>Security</th><th></th></tr>{ir}</table>
+<h2>۲. Clients</h2><form method="post" action="/clients"><input name="name" placeholder="نام Client" required><select name="inbound_id" required>{opts}</select><button {'disabled' if not ins else ''}>ساخت Client</button></form>
+<table><tr><th>نام</th><th>Inbound</th><th>لینک VLESS</th><th></th></tr>{cr or '<tr><td colspan=4>Client وجود ندارد.</td></tr>'}</table>""")
+
+@app.post("/login")
+def login(r:Request,password:str=Form(...)):
+    if password!=PASSWORD: raise HTTPException(401,"رمز اشتباه است")
+    r.session["ok"]=True; return RedirectResponse("/",303)
+@app.get("/logout")
+def logout(r:Request):
+    r.session.clear(); return RedirectResponse("/",303)
+@app.post("/inbounds")
+def add_in(r:Request,name:str=Form(...),port:int=Form(...),network:str=Form("tcp"),security:str=Form("none"),server:str=Form("YOUR_SERVER_HOST"),path:str=Form("")):
+    if not ok(r): raise HTTPException(401)
+    if not 1<=port<=65535 or network not in ("tcp","ws") or security not in ("none","tls"): raise HTTPException(400,"مقادیر نامعتبر")
+    with db() as c: c.execute("INSERT INTO inbounds(name,port,network,security,server,path) VALUES(?,?,?,?,?,?)",(name,port,network,security,server,path))
+    return RedirectResponse("/",303)
+@app.post("/inbounds/{iid}/delete")
+def del_in(r:Request,iid:int):
+    if not ok(r): raise HTTPException(401)
+    with db() as c:
+        c.execute("DELETE FROM clients WHERE inbound_id=?",(iid,)); c.execute("DELETE FROM inbounds WHERE id=?",(iid,))
+    return RedirectResponse("/",303)
+@app.post("/clients")
+def add_client(r:Request,name:str=Form(...),inbound_id:int=Form(...)):
+    if not ok(r): raise HTTPException(401)
+    with db() as c:
+        if not c.execute("SELECT id FROM inbounds WHERE id=?",(inbound_id,)).fetchone(): raise HTTPException(400,"Inbound نامعتبر")
+        c.execute("INSERT INTO clients(inbound_id,name,client_uuid) VALUES(?,?,?)",(inbound_id,name,str(uuid.uuid4())))
+    return RedirectResponse("/",303)
+@app.post("/clients/{cid}/delete")
+def del_client(r:Request,cid:int):
+    if not ok(r): raise HTTPException(401)
+    with db() as c: c.execute("DELETE FROM clients WHERE id=?",(cid,))
+    return RedirectResponse("/",303)
+@app.get("/xray-config")
+def config(r:Request):
+    if not ok(r): raise HTTPException(401)
+    with db() as c:
+        ins=c.execute("SELECT * FROM inbounds").fetchall(); clients=c.execute("SELECT * FROM clients").fetchall()
+    grouped={}
+    for x in clients: grouped.setdefault(x["inbound_id"],[]).append({"id":x["client_uuid"],"email":x["name"]})
+    out={"log":{"loglevel":"warning"},"inbounds":[],"outbounds":[{"protocol":"freedom","tag":"direct"}]}
+    for i in ins:
+        stream={"network":i["network"],"security":i["security"]}
+        if i["network"]=="ws": stream["wsSettings"]={"path":i["path"] or "/"}
+        out["inbounds"].append({"tag":i["name"],"listen":"0.0.0.0","port":i["port"],"protocol":"vless","settings":{"clients":grouped.get(i["id"],[]),"decryption":"none"},"streamSettings":stream})
+    return PlainTextResponse(json.dumps(out,indent=2),media_type="application/json")
+@app.get("/health")
+def health(): return {"status":"ok"}
