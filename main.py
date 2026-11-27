@@ -1,13 +1,16 @@
-import os, json, sqlite3, uuid
+import os, json, sqlite3, uuid, html
 from urllib.parse import urlencode, quote
 from fastapi import FastAPI, Request, Form, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse, PlainTextResponse
 from starlette.middleware.sessions import SessionMiddleware
 
 DB=os.getenv("DB_PATH","/data/panel.db")
-PASSWORD=os.getenv("PANEL_PASSWORD","change-this-password")
+PASSWORD=os.getenv("PANEL_PASSWORD")
+SESSION_SECRET=os.getenv("SESSION_SECRET")
+if not PASSWORD or not SESSION_SECRET:
+    raise RuntimeError("Set PANEL_PASSWORD and SESSION_SECRET in Railway Variables before deploying.")
 app=FastAPI(title="VLESS Manager")
-app.add_middleware(SessionMiddleware, secret_key=os.getenv("SESSION_SECRET","change-this-session-secret"))
+app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET, same_site="lax", https_only=os.getenv("COOKIE_SECURE","true").lower()=="true")
 
 def db():
     os.makedirs(os.path.dirname(DB) or ".",exist_ok=True)
@@ -28,14 +31,15 @@ def home(r:Request):
     with db() as c:
         ins=c.execute("SELECT * FROM inbounds ORDER BY id DESC").fetchall()
         cls=c.execute("SELECT clients.*,inbounds.name AS iname,inbounds.server,inbounds.port,inbounds.network,inbounds.security,inbounds.path FROM clients JOIN inbounds ON clients.inbound_id=inbounds.id ORDER BY clients.id DESC").fetchall()
-    ir="".join(f"<tr><td>{i['id']}</td><td>{i['name']}</td><td>{i['port']}</td><td>{i['network']}</td><td>{i['security']}</td><td><form method='post' action='/inbounds/{i['id']}/delete'><button>حذف</button></form></td></tr>" for i in ins) or "<tr><td colspan=6>Inbound وجود ندارد.</td></tr>"
+    ir="".join(f"<tr><td>{i['id']}</td><td>{html.escape(str(i['name']))}</td><td>{i['port']}</td><td>{i['network']}</td><td>{i['security']}</td><td><form method='post' action='/inbounds/{i['id']}/delete'><button>حذف</button></form></td></tr>" for i in ins) or "<tr><td colspan=6>Inbound وجود ندارد.</td></tr>"
     cr=""
     for x in cls:
         p={"type":x["network"],"security":x["security"],"encryption":"none"}
         if x["path"]: p["path"]=x["path"]
-        link=f"vless://{x['client_uuid']}@{x['server']}:{x['port']}?{urlencode(p)}#{quote(x['name'])}"
-        cr+=f"<tr><td>{x['name']}</td><td>{x['iname']}</td><td class='link'>{link}</td><td><form method='post' action='/clients/{x['id']}/delete'><button>حذف</button></form></td></tr>"
-    opts="".join(f"<option value='{i['id']}'>{i['name']} :{i['port']}</option>" for i in ins)
+        host=quote(str(x["server"]), safe=".-_[]:")
+        link=f"vless://{x['client_uuid']}@{host}:{x['port']}?{urlencode(p)}#{quote(str(x['name']))}"
+        cr+=f"<tr><td>{html.escape(str(x['name']))}</td><td>{html.escape(str(x['iname']))}</td><td class='link'>{html.escape(link)}</td><td><form method='post' action='/clients/{x['id']}/delete'><button>حذف</button></form></td></tr>"
+    opts="".join(f"<option value='{i['id']}'>{html.escape(str(i['name']))} :{i['port']}</option>" for i in ins)
     return page(f"""<h1>VLESS Manager</h1><p><a href="/logout">خروج</a> | <a href="/xray-config">دانلود خروجی Xray</a></p>
 <p class="note">این برنامه پنل مدیریت و تولید کانفیگ است؛ خودش Xray را اجرا نمی‌کند. برای اتصال واقعی باید Xray روی سروری با پورت ورودی قابل‌دسترسی اجرا شود. Railway به‌تنهایی لزوماً امکان ورودی TCP دلخواه را فراهم نمی‌کند.</p>
 <h2>۱. Inbounds</h2><form method="post" action="/inbounds"><input name="name" placeholder="نام" required><input name="port" type="number" min="1" max="65535" placeholder="Port" required><select name="network"><option>tcp</option><option>ws</option></select><select name="security"><option>none</option><option>tls</option></select><input name="server" value="YOUR_SERVER_HOST" placeholder="دامنه یا IP"><input name="path" placeholder="WS path (اختیاری)"><button>ساخت Inbound</button></form>
