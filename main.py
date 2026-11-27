@@ -89,12 +89,14 @@ def home(r:Request):
         p={"type":x["network"],"security":x["security"],"encryption":"none"}
         if x["path"]: p["path"]=x["path"]
         host=quote(str(x["server"]), safe=".-_[]:")
-        link=f"vless://{x['client_uuid']}@{host}:{x['port']}?{urlencode(p)}#{quote(str(x['name']))}"
+        public_host=os.getenv("RAILWAY_TCP_PROXY_DOMAIN") or str(x["server"])
+        public_port=os.getenv("RAILWAY_TCP_PROXY_PORT") or str(x["port"])
+        link=f"vless://{x['client_uuid']}@{public_host}:{public_port}?{urlencode(p)}#{quote(str(x['name']))}"
         cr+=f"<tr><td>{html.escape(str(x['name']))}</td><td>{html.escape(str(x['iname']))}</td><td class='link'>{html.escape(link)}</td><td><form method='post' action='/clients/{x['id']}/delete'><button>حذف</button></form></td></tr>"
     opts="".join(f"<option value='{i['id']}'>{html.escape(str(i['name']))} :{i['port']}</option>" for i in ins)
     return page(f"""<h1>VLESS Manager</h1><p><a href="/logout">خروج</a> | <a href="/xray-config">دانلود خروجی Xray</a></p>
-<p class="note">این برنامه پنل مدیریت و تولید کانفیگ است؛ خودش Xray را اجرا نمی‌کند. برای اتصال واقعی باید Xray روی سروری با پورت ورودی قابل‌دسترسی اجرا شود. Railway به‌تنهایی لزوماً امکان ورودی TCP دلخواه را فراهم نمی‌کند.</p>
-<h2>۱. Inbounds</h2><form method="post" action="/inbounds"><input name="name" placeholder="نام" required><input name="port" type="number" min="1" max="65535" placeholder="Port" required><select name="network"><option>tcp</option><option>ws</option></select><select name="security"><option>none</option><option>tls</option></select><input name="server" value="YOUR_SERVER_HOST" placeholder="دامنه یا IP"><input name="path" placeholder="WS path (اختیاری)"><button>ساخت Inbound</button></form>
+<p class="note">Xray Core در همین سرویس اجرا می‌شود. در Railway باید TCP Proxy را روی پورت داخلی 10000 فعال کنی. این نمونه TCP بدون TLS است.</p>
+<h2>۱. Inbounds</h2><form method="post" action="/inbounds"><input name="name" placeholder="نام" required><input type="hidden" name="port" value="10000"><input type="hidden" name="network" value="tcp"><input type="hidden" name="security" value="none"><input type="hidden" name="server" value="RAILWAY_TCP_PROXY_DOMAIN"><input type="hidden" name="path" value=""><button>ساخت Inbound</button></form>
 <table><tr><th>ID</th><th>نام</th><th>Port</th><th>Network</th><th>Security</th><th></th></tr>{ir}</table>
 <h2>۲. Clients</h2><form method="post" action="/clients"><input name="name" placeholder="نام Client" required><select name="inbound_id" required>{opts}</select><button {'disabled' if not ins else ''}>ساخت Client</button></form>
 <table><tr><th>نام</th><th>Inbound</th><th>لینک VLESS</th><th></th></tr>{cr or '<tr><td colspan=4>Client وجود ندارد.</td></tr>'}</table>""")
@@ -109,14 +111,18 @@ def logout(r:Request):
 @app.post("/inbounds")
 def add_in(r:Request,name:str=Form(...),port:int=Form(...),network:str=Form("tcp"),security:str=Form("none"),server:str=Form("YOUR_SERVER_HOST"),path:str=Form("")):
     if not ok(r): raise HTTPException(401)
-    if not 1<=port<=65535 or network not in ("tcp","ws") or security not in ("none","tls"): raise HTTPException(400,"مقادیر نامعتبر")
-    with db() as c: c.execute("INSERT INTO inbounds(name,port,network,security,server,path) VALUES(?,?,?,?,?,?)",(name,port,network,security,server,path))
+    with db() as c:
+        if c.execute("SELECT id FROM inbounds LIMIT 1").fetchone():
+            raise HTTPException(400,"فقط یک Inbound در این سرویس پشتیبانی می‌شود.")
+        c.execute("INSERT INTO inbounds(name,port,network,security,server,path) VALUES(?,?,?,?,?,?)",(name,XRAY_PORT,"tcp","none","RAILWAY_TCP_PROXY_DOMAIN",""))
+    apply_xray_config()
     return RedirectResponse("/",303)
 @app.post("/inbounds/{iid}/delete")
 def del_in(r:Request,iid:int):
     if not ok(r): raise HTTPException(401)
     with db() as c:
         c.execute("DELETE FROM clients WHERE inbound_id=?",(iid,)); c.execute("DELETE FROM inbounds WHERE id=?",(iid,))
+    apply_xray_config()
     return RedirectResponse("/",303)
 @app.post("/clients")
 def add_client(r:Request,name:str=Form(...),inbound_id:int=Form(...)):
@@ -124,11 +130,13 @@ def add_client(r:Request,name:str=Form(...),inbound_id:int=Form(...)):
     with db() as c:
         if not c.execute("SELECT id FROM inbounds WHERE id=?",(inbound_id,)).fetchone(): raise HTTPException(400,"Inbound نامعتبر")
         c.execute("INSERT INTO clients(inbound_id,name,client_uuid) VALUES(?,?,?)",(inbound_id,name,str(uuid.uuid4())))
+    apply_xray_config()
     return RedirectResponse("/",303)
 @app.post("/clients/{cid}/delete")
 def del_client(r:Request,cid:int):
     if not ok(r): raise HTTPException(401)
     with db() as c: c.execute("DELETE FROM clients WHERE id=?",(cid,))
+    apply_xray_config()
     return RedirectResponse("/",303)
 @app.get("/xray-config")
 def config(r:Request):
@@ -144,4 +152,5 @@ def config(r:Request):
         out["inbounds"].append({"tag":i["name"],"listen":"0.0.0.0","port":i["port"],"protocol":"vless","settings":{"clients":grouped.get(i["id"],[]),"decryption":"none"},"streamSettings":stream})
     return PlainTextResponse(json.dumps(out,indent=2),media_type="application/json")
 @app.get("/health")
-def health(): return {"status":"ok"}
+def health():
+    return {"status":"ok","xray":"running" if xray_process and xray_process.poll() is None else "stopped"}
