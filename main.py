@@ -7,7 +7,7 @@ from starlette.middleware.sessions import SessionMiddleware
 DB=os.getenv("DB_PATH","/data/panel.db")
 XRAY_CONFIG=os.getenv("XRAY_CONFIG","/data/xray.json")
 XRAY_BIN=os.getenv("XRAY_BIN","/usr/local/bin/xray")
-XRAY_PORT=int(os.getenv("XRAY_LISTEN_PORT","10000"))
+XRAY_PORT=int(os.getenv("XRAY_LISTEN_PORT","2053"))
 xray_process=None
 xray_lock=threading.Lock()
 PASSWORD=os.getenv("PANEL_PASSWORD")
@@ -98,8 +98,8 @@ def home(r:Request):
         cr+=f"<tr><td>{html.escape(str(x['name']))}</td><td>{html.escape(str(x['iname']))}</td><td class='link'>{html.escape(link)}</td><td><form method='post' action='/clients/{x['id']}/delete'><button>حذف</button></form></td></tr>"
     opts="".join(f"<option value='{i['id']}'>{html.escape(str(i['name']))} :{i['port']}</option>" for i in ins)
     return page(f"""<h1>VLESS Manager</h1><p><a href="/logout">خروج</a> | <a href="/xray-config">دانلود خروجی Xray</a></p>
-<p class="note">Xray Core در همین سرویس اجرا می‌شود. در Railway باید TCP Proxy را روی پورت داخلی 10000 فعال کنی. این نمونه TCP بدون TLS است.</p>
-<h2>۱. Inbounds</h2><form method="post" action="/inbounds"><input name="name" placeholder="نام" required><input type="hidden" name="port" value="10000"><input type="hidden" name="network" value="tcp"><input type="hidden" name="security" value="none"><input type="hidden" name="server" value="RAILWAY_TCP_PROXY_DOMAIN"><input type="hidden" name="path" value=""><button>ساخت Inbound</button></form>
+<p class="note">Xray Core در همین سرویس اجرا می‌شود. در Railway باید TCP Proxy را روی پورت داخلی 2053 فعال کنی. این نمونه TCP بدون TLS است.</p>
+<h2>۱. Inbounds</h2><form method="post" action="/inbounds"><input name="name" placeholder="نام" required><input type="hidden" name="port" value="2053"><input type="hidden" name="network" value="tcp"><input type="hidden" name="security" value="none"><input type="hidden" name="server" value="RAILWAY_TCP_PROXY_DOMAIN"><input type="hidden" name="path" value=""><button>ساخت Inbound</button></form>
 <table><tr><th>ID</th><th>نام</th><th>Port</th><th>Network</th><th>Security</th><th></th></tr>{ir}</table>
 <h2>۲. Clients</h2><form method="post" action="/clients"><input name="name" placeholder="نام Client" required><select name="inbound_id" required>{opts}</select><button {'disabled' if not ins else ''}>ساخت Client</button></form>
 <table><tr><th>نام</th><th>Inbound</th><th>لینک VLESS</th><th></th></tr>{cr or '<tr><td colspan=4>Client وجود ندارد.</td></tr>'}</table>""")
