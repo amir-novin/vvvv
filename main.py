@@ -89,9 +89,12 @@ def home(r:Request):
         p={"type":x["network"],"security":x["security"],"encryption":"none"}
         if x["path"]: p["path"]=x["path"]
         host=quote(str(x["server"]), safe=".-_[]:")
-        public_host=os.getenv("RAILWAY_TCP_PROXY_DOMAIN") or str(x["server"])
-        public_port=os.getenv("RAILWAY_TCP_PROXY_PORT") or str(x["port"])
-        link=f"vless://{x['client_uuid']}@{public_host}:{public_port}?{urlencode(p)}#{quote(str(x['name']))}"
+        public_host=os.getenv("RAILWAY_TCP_PROXY_DOMAIN") or os.getenv("VLESS_PUBLIC_HOST") or str(x["server"])
+        public_port=os.getenv("RAILWAY_TCP_PROXY_PORT") or os.getenv("VLESS_PUBLIC_PORT") or str(x["port"])
+        if public_host == "RAILWAY_TCP_PROXY_DOMAIN":
+            link="TCP Proxy را در Railway فعال کن یا VLESS_PUBLIC_HOST و VLESS_PUBLIC_PORT را تنظیم کن."
+        else:
+            link=f"vless://{x['client_uuid']}@{public_host}:{public_port}?{urlencode(p)}#{quote(str(x['name']))}"
         cr+=f"<tr><td>{html.escape(str(x['name']))}</td><td>{html.escape(str(x['iname']))}</td><td class='link'>{html.escape(link)}</td><td><form method='post' action='/clients/{x['id']}/delete'><button>حذف</button></form></td></tr>"
     opts="".join(f"<option value='{i['id']}'>{html.escape(str(i['name']))} :{i['port']}</option>" for i in ins)
     return page(f"""<h1>VLESS Manager</h1><p><a href="/logout">خروج</a> | <a href="/xray-config">دانلود خروجی Xray</a></p>
